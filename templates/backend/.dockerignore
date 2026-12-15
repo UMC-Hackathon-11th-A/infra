@@ -1,0 +1,3 @@
+# build/app.jar 만 이미지에 필요하다.
+*
+!build/app.jar
