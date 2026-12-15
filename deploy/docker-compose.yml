@@ -1,0 +1,36 @@
+# EC2에서 실행되는 백엔드 스택.
+# BACKEND_IMAGE 는 deploy.sh 가 .deploy.env 에 기록하고 --env-file 로 주입한다.
+# 애플리케이션 환경변수(RDS 접속정보 등)는 같은 폴더의 .env 에 둔다 (.env.example 참고).
+name: backend
+
+services:
+  backend:
+    image: ${BACKEND_IMAGE:?BACKEND_IMAGE is not set}
+    container_name: backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Asia/Seoul
+    expose:
+      - "8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
