@@ -1,0 +1,31 @@
+# infra 레포 PR 검증: 워크플로 문법, 셸 스크립트, compose 파일
+name: Infra lint
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color .github/workflows/*.yml templates/backend/.github/workflows/*.yml
+
+      - name: shellcheck
+        run: shellcheck deploy/*.sh scripts/*.sh
+
+      - name: docker compose config
+        working-directory: deploy
+        run: |
+          cp .env.example .env
+          BACKEND_IMAGE=test/image:ci docker compose config --quiet
