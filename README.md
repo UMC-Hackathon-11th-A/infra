@@ -37,13 +37,18 @@ Client ──► 탄력적 IP :80/:443 ──►  proxy (nginx)  ──►  back
 
 | 리소스 | 이름 | 사양 |
 | --- | --- | --- |
-| EC2 | `dopamin-ec2` | `t3.small` (2 vCPU, 2 GiB), x86_64, Ubuntu 26.04, gp3 8GB |
+| EC2 | `dopamin-ec2` | `t3.small` (2 vCPU, 2 GiB), x86_64, Ubuntu 26.04, gp3 20GB, 스왑 2GB, IMDSv2 필수 + hop limit 1 |
 | RDS | `database-dopamin` | MySQL 8.4, `db.t4g.micro`, Single-AZ, gp2 30GB, 퍼블릭 액세스 꺼짐 |
 | 키페어 | `dopamin` | EC2 SSH 접속 및 GitHub Actions 배포용 |
 | 보안그룹 | `default` | 22, 80, 443 (0.0.0.0/0) + 같은 그룹 내부 전체 허용 (EC2 ↔ RDS) |
-| 탄력적 IP | (할당 예정) | DNS·HTTPS용 고정 IP |
+| 탄력적 IP | `dopamin-eip` | DNS·HTTPS·`EC2_HOST` 용 고정 IP |
 
-예상 비용 (온디맨드, 월 730시간): EC2 약 $19.3 + RDS 약 $22.4 + 퍼블릭 IPv4 약 $3.7 + EBS 약 $0.8 ≈ **월 $46** (무료 플랜 크레딧에서 차감).
+보안 메모
+
+- EC2 인스턴스 역할(`AWSEC2RoleforDefaultAWSServiceAccess`)은 조직 기본 역할로 S3·DynamoDB·SQS 등 넓은 권한을 가집니다. 백엔드는 AWS 자격 증명이 필요 없으므로 **IMDS hop limit 을 1로 설정해 컨테이너에서 역할 자격 증명에 접근하지 못하게** 했습니다 (호스트의 SSM 에이전트는 정상 동작).
+- 컨테이너에서 AWS API 가 필요해지면 hop limit 을 2로 올리기 전에 필요한 권한만 가진 별도 방식을 먼저 검토합니다.
+
+예상 비용 (온디맨드, 월 730시간): EC2 약 $19.3 + RDS 약 $22.4 + 퍼블릭 IPv4 약 $3.7 + EBS 약 $1.9 ≈ **월 $47** (무료 플랜 크레딧에서 차감).
 
 ## 3. CI/CD 파이프라인
 
