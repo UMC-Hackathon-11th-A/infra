@@ -1,83 +1,235 @@
 # infra
 재판소 서비스 인프라 설정 레포지토리입니다.
 
-백엔드(`server`, Spring Boot/Gradle)를 Docker 이미지로 빌드해 GitHub Actions로 EC2에 배포합니다. 프론트엔드는 이 파이프라인에 포함되지 않습니다.
+백엔드(`server`, Spring Boot 4 / Gradle / Java 21)를 Docker 이미지로 빌드하고, GitHub Actions로 AWS EC2에 배포합니다. 프론트엔드는 이 파이프라인에 포함되지 않습니다.
 
-## 파이프라인
+> 이 레포는 공개 저장소입니다. IP, RDS 엔드포인트, 비밀번호, 키 등 실제 값은 커밋하지 말고 GitHub Secrets 또는 EC2의 `.env` 에만 둡니다.
+
+## 목차
+
+1. [아키텍처](#1-아키텍처)
+2. [AWS 리소스](#2-aws-리소스)
+3. [CI/CD 파이프라인](#3-cicd-파이프라인)
+4. [저장소 구조](#4-저장소-구조)
+5. [최초 배포 절차](#5-최초-배포-절차)
+6. [HTTPS 적용 (도메인 + certbot)](#6-https-적용-도메인--certbot)
+7. [운영](#7-운영)
+8. [재사용 워크플로 입력값](#8-재사용-워크플로-입력값)
+9. [문제 해결](#9-문제-해결)
+
+---
+
+## 1. 아키텍처
 
 ```text
-server PR (develop/main 대상)  →  테스트 + Docker 이미지 빌드 (푸시 X)
-server main push / 수동 실행    →  테스트 + 이미지 빌드 → Docker Hub 푸시
-                                 → EC2 로 deploy/ 복사 → deploy.sh (pull, up, 헬스체크, 실패 시 롤백)
+                         ┌──────────────── EC2 (dopamin-ec2) ────────────────┐
+Client ──► 탄력적 IP :80/:443 ──►  proxy (nginx)  ──►  backend:8080 (Spring Boot) ──► RDS MySQL (database-dopamin)
+                         │        └──── Docker 네트워크: dopamin-court ────┘   │      (VPC 내부 전용)
+                         └───────────────────────────────────────────────────┘
 ```
+
+- `proxy` 만 외부 포트(80, 443)를 엽니다. `backend` 는 `dopamin-court` 네트워크 안에서만 접근됩니다.
+- RDS는 퍼블릭 액세스가 꺼져 있어 같은 VPC의 EC2에서만 접속됩니다.
+
+## 2. AWS 리소스
+
+> 이 계정은 조직 정책(SCP)으로 **시드니(`ap-southeast-2`) 리전만** 사용할 수 있습니다. 다른 리전에서는 리소스가 생성·조회되지 않습니다.
+
+| 리소스 | 이름 | 사양 |
+| --- | --- | --- |
+| EC2 | `dopamin-ec2` | `t3.small` (2 vCPU, 2 GiB), x86_64, Ubuntu 26.04, gp3 8GB |
+| RDS | `database-dopamin` | MySQL 8.4, `db.t4g.micro`, Single-AZ, gp2 30GB, 퍼블릭 액세스 꺼짐 |
+| 키페어 | `dopamin` | EC2 SSH 접속 및 GitHub Actions 배포용 |
+| 보안그룹 | `default` | 22, 80, 443 (0.0.0.0/0) + 같은 그룹 내부 전체 허용 (EC2 ↔ RDS) |
+| 탄력적 IP | (할당 예정) | DNS·HTTPS용 고정 IP |
+
+예상 비용 (온디맨드, 월 730시간): EC2 약 $19.3 + RDS 약 $22.4 + 퍼블릭 IPv4 약 $3.7 + EBS 약 $0.8 ≈ **월 $46** (무료 플랜 크레딧에서 차감).
+
+## 3. CI/CD 파이프라인
 
 ```text
-[EC2 · dopamin-court 네트워크]  :80  proxy(nginx)  ──►  backend:8080 (Spring Boot)  ──►  RDS (MySQL)
+server PR (develop/main 대상)
+  └─ 테스트 + Docker 이미지 빌드 (푸시·배포 없음)
+
+server main push (develop → main 병합) / 수동 실행(workflow_dispatch)
+  ├─ build  : Gradle 테스트·빌드 → bootJar → Docker 이미지 → Docker Hub 푸시 (<sha>, latest)
+  └─ deploy : infra main 의 deploy/ 를 EC2 ~/app 으로 복사 (SCP)
+              → deploy.sh 실행 (SSH)
+                 ├─ docker compose pull / up -d
+                 ├─ http://localhost/ 헬스체크 (5xx·연결 실패가 아니면 정상)
+                 └─ 실패 시 직전 이미지로 롤백 후 워크플로 실패 처리
 ```
 
-## 구조
+- 실제 로직은 이 레포의 재사용 워크플로 `.github/workflows/backend-deploy.yml` 에 있고, server 레포에는 호출용 워크플로 하나만 둡니다.
+- server 레포는 이 워크플로를 `@main` 으로 참조합니다. **infra 변경은 `develop` → `main` 병합 후 반영됩니다.**
+- 같은 레포의 배포는 동시에 하나만 실행됩니다 (`concurrency`).
+
+## 4. 저장소 구조
 
 | 경로 | 설명 |
 | --- | --- |
-| `.github/workflows/backend-deploy.yml` | 재사용 워크플로 (`workflow_call`). 빌드·푸시·배포 로직 전체 |
-| `deploy/docker-compose.yml` | EC2에서 실행되는 proxy(nginx) + backend, `dopamin-court` 네트워크 |
-| `deploy/nginx/default.conf` | proxy 설정: 80 → backend:8080, `/proxy-health` 헬스체크 |
-| `deploy/deploy.sh` | EC2에서 실행: 이미지 교체, 헬스체크, 실패 시 직전 이미지로 롤백 |
-| `deploy/.env.example` | 앱 환경변수 예시 (RDS 접속정보 등) |
-| `scripts/ec2-setup.sh` | EC2 최초 세팅: Docker/Compose 설치, 스왑 2G, 배포 폴더 생성 |
+| `.github/workflows/backend-deploy.yml` | 재사용 워크플로 (`workflow_call`): 빌드·푸시·배포 |
+| `.github/workflows/infra-lint.yml` | infra PR 검증: actionlint, shellcheck, `docker compose config` |
+| `deploy/docker-compose.yml` | EC2에서 실행: `proxy` + `backend` (+ 인증서 발급용 `certbot`), `dopamin-court` 네트워크 |
+| `deploy/nginx/default.conf` | proxy 설정 (HTTP): 80 → backend:8080, `/proxy-health`, ACME 인증 경로 |
+| `deploy/nginx/https.conf.example` | 도메인 연결 후 사용할 HTTPS 설정 예시 |
+| `deploy/deploy.sh` | EC2에서 실행: 이미지 교체, 헬스체크, 실패 시 롤백 |
+| `deploy/certbot-renew.sh` | EC2 cron용 인증서 갱신 스크립트 |
+| `deploy/.env.example` | 앱 환경변수 예시 (RDS 접속정보, JVM 옵션) |
+| `scripts/ec2-setup.sh` | EC2 최초 세팅: Docker/Compose 설치, 스왑 2G, `~/app` 생성 |
 | `templates/backend/` | server 레포에 추가할 `Dockerfile`, `.dockerignore`, 호출 워크플로 |
 
-> 재사용 워크플로와 `deploy/` 파일은 **infra `main` 브랜치** 기준으로 사용됩니다. infra 변경은 `develop` → `main` 병합 후 반영됩니다.
+EC2의 `~/app` 에는 배포 때마다 `deploy/` 내용이 복사되며, 다음 파일은 EC2에만 존재합니다.
 
-## 설정 순서
+| 파일 | 설명 |
+| --- | --- |
+| `.env` | 앱 환경변수 (직접 작성 또는 `APP_ENV` 시크릿) |
+| `.deploy.env` | 현재 배포된 이미지 (`BACKEND_IMAGE=<user>/dopamine-server:<sha>`) |
+| `.deploy.env.prev` | 직전 배포 이미지 (롤백용) |
+| `certbot/` | 발급된 인증서와 ACME 웹루트 |
 
-### 1. AWS
+## 5. 최초 배포 절차
 
-1. **EC2** (Ubuntu 24.04 권장, t3.small 이상 권장 / t3.micro는 스왑 필수)
-   - 탄력적 IP 연결
-   - 보안그룹 인바운드: `80` (0.0.0.0/0), `22` (GitHub Actions에서 SSH 접속하므로 0.0.0.0/0 필요, 키 인증만 허용)
-2. **RDS** (MySQL)
-   - 보안그룹 인바운드: `3306` 을 **EC2 보안그룹**에서만 허용
-3. EC2 접속 후 세팅 스크립트 실행
+한 번만 하면 되는 작업입니다. 이후에는 server `main` 에 병합하면 자동으로 배포됩니다.
 
-   ```bash
-   curl -fsSLO https://raw.githubusercontent.com/UMC-Hackathon-11th-A/infra/main/scripts/ec2-setup.sh
-   sudo bash ec2-setup.sh            # 기본: 현재 사용자, ~/app
-   ```
+### 5.1. 탄력적 IP 할당
 
-4. `~/app/.env` 작성 (`deploy/.env.example` 참고) — 또는 아래 `APP_ENV` 시크릿 사용
+EC2의 기본 퍼블릭 IP는 인스턴스를 중지·시작하면 바뀝니다. DNS와 GitHub Secret(`EC2_HOST`)에 쓸 고정 IP를 먼저 연결합니다.
 
-### 2. Docker Hub
+1. EC2 콘솔 → **탄력적 IP** → **탄력적 IP 주소 할당**
+2. 할당된 IP 선택 → **작업 → 탄력적 IP 주소 연결** → 인스턴스 `dopamin-ec2`
 
-- 이미지 레포 `dopamine-server` 생성 (private 권장)
-- **Account Settings → Personal access tokens** 에서 Read & Write 토큰 발급
+> 인스턴스에 연결하지 않은 탄력적 IP도 시간당 과금됩니다. 사용하지 않으면 **연결 해제 후 릴리스**합니다.
 
-### 3. server 레포 GitHub Secrets
+### 5.2. EC2 세팅
 
-**Settings → Secrets and variables → Actions** (server 레포 또는 Organization)
+`dopamin` 키로 SSH 접속합니다 (또는 EC2 콘솔의 **Session Manager**로 접속 후 `sudo -iu ubuntu`).
+
+```bash
+ssh -i dopamin.pem ubuntu@<탄력적 IP>
+```
+
+세팅 스크립트를 실행합니다. Docker Engine·Compose 설치, 스왑 2G 생성, `~/app` 생성을 합니다.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/UMC-Hackathon-11th-A/infra/main/scripts/ec2-setup.sh
+sudo bash ec2-setup.sh
+exit   # docker 그룹 적용을 위해 재접속
+```
+
+### 5.3. DB 스키마 생성
+
+RDS에는 아직 스키마가 없습니다. EC2에서 MySQL 클라이언트 컨테이너로 접속해 만듭니다.
+
+```bash
+docker run --rm -it mysql:8.4 \
+  mysql -h <RDS_ENDPOINT> -u dopamin -p \
+  -e "CREATE DATABASE dopamine CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+```
+
+### 5.4. 앱 환경변수 (`.env`)
+
+다음 중 하나를 선택합니다.
+
+- **EC2에 직접 작성:** `~/app/.env` 를 `deploy/.env.example` 형식으로 작성
+- **GitHub Secret 사용:** `.env` 전체 내용을 server 레포 Secret `APP_ENV` 에 저장 → 배포 때마다 EC2 `.env` 를 덮어씀
+
+```dotenv
+SPRING_PROFILES_ACTIVE=prod
+SPRING_DATASOURCE_URL=jdbc:mysql://<RDS_ENDPOINT>:3306/dopamine?serverTimezone=Asia/Seoul&characterEncoding=UTF-8
+SPRING_DATASOURCE_USERNAME=dopamin
+SPRING_DATASOURCE_PASSWORD=<비밀번호>
+JAVA_OPTS=-Xms256m -Xmx768m
+```
+
+### 5.5. Docker Hub
+
+1. 이미지 레포 `dopamine-server` 생성 (private 권장)
+2. **Account Settings → Personal access tokens** 에서 **Read & Write** 토큰 발급
+
+### 5.6. server 레포 GitHub Secrets
+
+server 레포 **Settings → Secrets and variables → Actions** (또는 Organization Secrets)
 
 | 이름 | 값 |
 | --- | --- |
 | `DOCKERHUB_USERNAME` | Docker Hub 사용자명 |
-| `DOCKERHUB_TOKEN` | Docker Hub 액세스 토큰 |
-| `EC2_HOST` | EC2 탄력적 IP |
-| `EC2_USER` | `ubuntu` (Amazon Linux는 `ec2-user`) |
-| `EC2_SSH_KEY` | EC2 키페어 `.pem` 파일 전체 내용 |
-| `APP_ENV` | (선택) `.env` 전체 내용. 있으면 배포 때마다 EC2 `.env` 를 덮어씀 |
+| `DOCKERHUB_TOKEN` | 5.5에서 발급한 토큰 |
+| `EC2_HOST` | 탄력적 IP |
+| `EC2_USER` | `ubuntu` |
+| `EC2_SSH_KEY` | `dopamin.pem` 파일 전체 내용 (`-----BEGIN ... KEY-----` 포함) |
+| `APP_ENV` | (선택) 5.4의 `.env` 전체 내용 |
 
-### 4. server 레포 파일 추가
+### 5.7. server 레포 파일 추가
 
-`templates/backend/` 의 파일을 server 레포 루트에 같은 경로로 추가합니다.
+`templates/backend/` 의 파일을 server 레포 루트의 같은 경로에 추가합니다 (server 레포 작업 브랜치 → `develop` PR).
 
-- `Dockerfile`
-- `.dockerignore`
-- `.github/workflows/backend-ci-cd.yml`
+| 파일 | 설명 |
+| --- | --- |
+| `Dockerfile` | `eclipse-temurin:21-jre` 기반, `build/app.jar` 실행 |
+| `.dockerignore` | `build/app.jar` 만 빌드 컨텍스트에 포함 |
+| `.github/workflows/backend-ci-cd.yml` | infra 재사용 워크플로 호출 |
 
-### 5. 배포
+> 아직 server의 DataSource 자동 설정이 꺼져 있습니다. DB 설정을 켜면 CI의 `contextLoads` 테스트가 DB 없이 실패하므로, 테스트용 H2 프로파일이나 Testcontainers를 함께 준비해야 합니다.
 
-server `main` 에 push(= develop → main PR 병합)하면 자동 배포됩니다. Actions 탭에서 `workflow_dispatch` 로 수동 실행도 가능합니다.
+### 5.8. 배포 및 확인
 
-## 재사용 워크플로 입력값
+1. infra `develop` → `main` 병합 (재사용 워크플로와 `deploy/` 반영)
+2. server `develop` → `main` 병합, 또는 server Actions 탭에서 **Backend CI/CD → Run workflow**
+3. 확인
+
+   ```bash
+   curl http://<탄력적 IP>/proxy-health   # ok  → proxy 정상
+   curl -i http://<탄력적 IP>/            # backend 응답 (404여도 backend 가 떠 있으면 정상)
+   ```
+
+## 6. HTTPS 적용 (도메인 + certbot)
+
+도메인이 준비되면 진행합니다. 보안그룹은 이미 80, 443이 열려 있습니다.
+
+1. **DNS:** 도메인의 A 레코드(예: `api.example.com`)를 탄력적 IP로 설정하고 전파를 확인합니다.
+
+   ```bash
+   nslookup api.example.com
+   ```
+
+2. **인증서 발급 (EC2):** 현재 HTTP 설정(`default.conf`)이 `/.well-known/acme-challenge/` 를 제공하므로 웹루트 방식으로 발급합니다.
+
+   ```bash
+   cd ~/app
+   docker compose --env-file .deploy.env --profile certbot run --rm certbot certonly \
+     --webroot -w /var/www/certbot -d api.example.com \
+     --email <팀 이메일> --agree-tos --no-eff-email
+   ```
+
+3. **HTTPS 설정 반영:** infra 레포에서 `deploy/nginx/default.conf` 를 `https.conf.example` 내용으로 교체하고 `api.example.com` 을 실제 도메인으로 바꿔 PR → `develop` → `main` 병합 후 재배포합니다.
+   - EC2에서 `default.conf` 를 직접 고치면 다음 배포 때 덮어써지므로 반드시 레포에서 수정합니다.
+4. **자동 갱신 (EC2 cron):**
+
+   ```bash
+   crontab -e
+   # 매일 03:00 갱신 확인 (만료 30일 이내일 때만 실제 갱신)
+   0 3 * * * bash $HOME/app/certbot-renew.sh >> $HOME/app/certbot-renew.log 2>&1
+   ```
+
+## 7. 운영
+
+```bash
+cd ~/app
+docker compose --env-file .deploy.env ps               # 컨테이너 상태
+docker compose --env-file .deploy.env logs -f backend  # 백엔드 로그
+docker compose --env-file .deploy.env logs -f proxy    # nginx 로그
+cat .deploy.env                                        # 현재 배포 이미지 (커밋 SHA)
+```
+
+| 작업 | 방법 |
+| --- | --- |
+| 재배포 | server Actions → **Backend CI/CD → Run workflow** (main) |
+| 수동 롤백 | `.deploy.env` 의 `BACKEND_IMAGE` 를 이전 SHA 태그로 수정 → `docker compose --env-file .deploy.env up -d` |
+| 환경변수 변경 | `.env` 수정(또는 `APP_ENV` 수정 후 재배포) → `docker compose --env-file .deploy.env up -d backend` |
+| 비용 절감 | 사용하지 않는 기간에 EC2 중지, RDS 일시 중지 (RDS는 7일 후 자동 재시작) |
+
+## 8. 재사용 워크플로 입력값
 
 | 입력 | 기본값 | 설명 |
 | --- | --- | --- |
@@ -86,18 +238,18 @@ server `main` 에 push(= develop → main PR 병합)하면 자동 배포됩니�
 | `java-version` | `21` | |
 | `run-tests` | `true` | |
 | `dockerfile` | `Dockerfile` | |
-| `platform` | `linux/amd64` | t4g(Graviton)는 `linux/arm64` |
+| `platform` | `linux/amd64` | Graviton(`t4g` 등) 인스턴스는 `linux/arm64` |
 | `infra-ref` | `main` | `deploy/` 를 가져올 infra ref |
 | `deploy-dir` | `app` | EC2 배포 폴더 (홈 기준) |
 | `health-path` | `/` | 5xx·연결 실패가 아니면 정상. actuator 도입 시 `/actuator/health` |
 
-## 운영
+## 9. 문제 해결
 
-```bash
-cd ~/app
-docker compose --env-file .deploy.env ps
-docker compose --env-file .deploy.env logs -f backend
-cat .deploy.env          # 현재 배포된 이미지 태그(커밋 SHA)
-```
-
-수동 롤백: `.deploy.env` 의 `BACKEND_IMAGE` 를 이전 SHA 태그로 바꾸고 `docker compose --env-file .deploy.env up -d`.
+| 증상 | 확인할 것 |
+| --- | --- |
+| `Run deploy.sh on EC2` 단계 SSH 실패 | `EC2_HOST`(탄력적 IP), `EC2_USER`, `EC2_SSH_KEY`(pem 전체), 보안그룹 22 허용 |
+| `.env 가 없습니다` | 5.4 진행 (`~/app/.env` 또는 `APP_ENV`) |
+| 헬스체크 실패 후 롤백 | Actions 로그의 backend 로그, `docker compose ... logs backend` (DB 접속 정보, 메모리) |
+| backend 가 RDS에 접속 못함 | EC2와 RDS가 같은 보안그룹(`default`)인지, `SPRING_DATASOURCE_URL` 엔드포인트·스키마명 |
+| 502 Bad Gateway | backend 기동 중이거나 종료됨: `docker compose ... ps`, `logs backend` |
+| 이미지 pull 실패 | Docker Hub 레포 이름(`dopamine-server`), 토큰 권한(Read & Write) |
