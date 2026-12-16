@@ -12,7 +12,7 @@ server main push / 수동 실행    →  테스트 + 이미지 빌드 → Docker
 ```
 
 ```text
-[EC2]  :80  nginx  ──►  backend:8080 (Spring Boot)  ──►  RDS (MySQL)
+[EC2 · dopamin-court 네트워크]  :80  proxy(nginx)  ──►  backend:8080 (Spring Boot)  ──►  RDS (MySQL)
 ```
 
 ## 구조
@@ -20,8 +20,8 @@ server main push / 수동 실행    →  테스트 + 이미지 빌드 → Docker
 | 경로 | 설명 |
 | --- | --- |
 | `.github/workflows/backend-deploy.yml` | 재사용 워크플로 (`workflow_call`). 빌드·푸시·배포 로직 전체 |
-| `deploy/docker-compose.yml` | EC2에서 실행되는 backend + nginx |
-| `deploy/nginx/default.conf` | 80 → backend:8080 리버스 프록시 |
+| `deploy/docker-compose.yml` | EC2에서 실행되는 proxy(nginx) + backend, `dopamin-court` 네트워크 |
+| `deploy/nginx/default.conf` | proxy 설정: 80 → backend:8080, `/proxy-health` 헬스체크 |
 | `deploy/deploy.sh` | EC2에서 실행: 이미지 교체, 헬스체크, 실패 시 직전 이미지로 롤백 |
 | `deploy/.env.example` | 앱 환경변수 예시 (RDS 접속정보 등) |
 | `scripts/ec2-setup.sh` | EC2 최초 세팅: Docker/Compose 설치, 스왑 2G, 배포 폴더 생성 |

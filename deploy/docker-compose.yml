@@ -1,27 +1,12 @@
-# EC2에서 실행되는 백엔드 스택.
+# EC2에서 실행되는 백엔드 스택: proxy(nginx) → backend(Spring Boot) → RDS
 # BACKEND_IMAGE 는 deploy.sh 가 .deploy.env 에 기록하고 --env-file 로 주입한다.
 # 애플리케이션 환경변수(RDS 접속정보 등)는 같은 폴더의 .env 에 둔다 (.env.example 참고).
-name: backend
+name: dopamin-court
 
 services:
-  backend:
-    image: ${BACKEND_IMAGE:?BACKEND_IMAGE is not set}
-    container_name: backend
-    restart: unless-stopped
-    env_file: .env
-    environment:
-      TZ: Asia/Seoul
-    expose:
-      - "8080"
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  nginx:
+  proxy:
     image: nginx:1.27-alpine
-    container_name: nginx
+    container_name: proxy
     restart: unless-stopped
     ports:
       - "80:80"
@@ -29,8 +14,30 @@ services:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - backend
-    logging:
+    networks:
+      - dopamin-court
+    logging: &default-logging
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
+  backend:
+    image: ${BACKEND_IMAGE:?BACKEND_IMAGE is not set}
+    container_name: backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Asia/Seoul
+    # 외부에 포트를 열지 않고 proxy 를 통해서만 접근한다.
+    expose:
+      - "8080"
+    networks:
+      - dopamin-court
+    logging: *default-logging
+
+networks:
+  dopamin-court:
+    # compose 프로젝트 접두사 없이 이 이름 그대로 생성한다.
+    name: dopamin-court
+    driver: bridge

@@ -33,7 +33,7 @@ fi
 echo "BACKEND_IMAGE=${BACKEND_IMAGE}" > .deploy.env
 
 echo "==> pull ${BACKEND_IMAGE}"
-"${COMPOSE[@]}" pull backend nginx
+"${COMPOSE[@]}" pull backend proxy
 
 echo "==> up"
 "${COMPOSE[@]}" up -d --remove-orphans
