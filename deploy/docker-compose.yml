@@ -30,7 +30,10 @@ services:
     image: ${BACKEND_IMAGE:?BACKEND_IMAGE is not set}
     container_name: backend
     restart: unless-stopped
-    env_file: .env
+    # .env 가 없어도 proxy 단독 기동은 되도록 선택 사항으로 둔다 (배포 시 존재 여부는 deploy.sh 가 검사).
+    env_file:
+      - path: .env
+        required: false
     environment:
       TZ: Asia/Seoul
     # 외부에 포트를 열지 않고 proxy 를 통해서만 접근한다.
