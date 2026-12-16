@@ -56,9 +56,9 @@ Client ──► 탄력적 IP :80/:443 ──►  proxy (nginx)  ──►  back
 server PR (develop/main 대상)
   └─ 테스트 + Docker 이미지 빌드 (푸시·배포 없음)
 
-server main push (develop → main 병합) / 수동 실행(workflow_dispatch)
+server develop push (작업 브랜치 → develop 병합) / 수동 실행(workflow_dispatch)
   ├─ build  : Gradle 테스트·빌드 → bootJar → Docker 이미지 → Docker Hub 푸시 (<sha>, latest)
-  └─ deploy : infra main 의 deploy/ 를 EC2 ~/app 으로 복사 (SCP)
+  └─ deploy : infra develop 의 deploy/ 를 EC2 ~/app 으로 복사 (SCP)
               → deploy.sh 실행 (SSH)
                  ├─ docker compose pull / up -d
                  ├─ http://localhost/ 헬스체크 (5xx·연결 실패가 아니면 정상)
@@ -66,7 +66,7 @@ server main push (develop → main 병합) / 수동 실행(workflow_dispatch)
 ```
 
 - 실제 로직은 이 레포의 재사용 워크플로 `.github/workflows/backend-deploy.yml` 에 있고, server 레포에는 호출용 워크플로 하나만 둡니다.
-- server 레포는 이 워크플로를 `@main` 으로 참조합니다. **infra 변경은 `develop` → `main` 병합 후 반영됩니다.**
+- server 레포는 이 워크플로를 `@develop` 으로 참조합니다. **infra 변경은 `develop` 에 병합되는 즉시 다음 배포부터 반영됩니다.**
 - 같은 레포의 배포는 동시에 하나만 실행됩니다 (`concurrency`).
 
 ## 4. 저장소 구조
@@ -95,7 +95,7 @@ EC2의 `~/app` 에는 배포 때마다 `deploy/` 내용이 복사되며, 다음 
 
 ## 5. 최초 배포 절차
 
-한 번만 하면 되는 작업입니다. 이후에는 server `main` 에 병합하면 자동으로 배포됩니다.
+한 번만 하면 되는 작업입니다. 이후에는 server `develop` 에 병합하면 자동으로 배포됩니다.
 
 ### 5.1. 탄력적 IP 할당
 
@@ -117,7 +117,7 @@ ssh -i dopamin.pem ubuntu@<탄력적 IP>
 세팅 스크립트를 실행합니다. Docker Engine·Compose 설치, 스왑 2G 생성, `~/app` 생성을 합니다.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/UMC-Hackathon-11th-A/infra/main/scripts/ec2-setup.sh
+curl -fsSLO https://raw.githubusercontent.com/UMC-Hackathon-11th-A/infra/develop/scripts/ec2-setup.sh
 sudo bash ec2-setup.sh
 exit   # docker 그룹 적용을 위해 재접속
 ```
@@ -179,8 +179,8 @@ server 레포 **Settings → Secrets and variables → Actions** (또는 Organiz
 
 ### 5.8. 배포 및 확인
 
-1. infra `develop` → `main` 병합 (재사용 워크플로와 `deploy/` 반영)
-2. server `develop` → `main` 병합, 또는 server Actions 탭에서 **Backend CI/CD → Run workflow**
+1. infra 작업 브랜치 → `develop` 병합 (재사용 워크플로와 `deploy/` 반영)
+2. server 작업 브랜치 → `develop` 병합, 또는 server Actions 탭에서 **Backend CI/CD → Run workflow**
 3. 확인
 
    ```bash
@@ -207,7 +207,7 @@ server 레포 **Settings → Secrets and variables → Actions** (또는 Organiz
      --email <팀 이메일> --agree-tos --no-eff-email
    ```
 
-3. **HTTPS 설정 반영:** infra 레포에서 `deploy/nginx/default.conf` 를 `https.conf.example` 내용으로 교체하고 `api.example.com` 을 실제 도메인으로 바꿔 PR → `develop` → `main` 병합 후 재배포합니다.
+3. **HTTPS 설정 반영:** infra 레포에서 `deploy/nginx/default.conf` 를 `https.conf.example` 내용으로 교체하고 `api.example.com` 을 실제 도메인으로 바꿔 PR → `develop` 병합 후 재배포합니다.
    - EC2에서 `default.conf` 를 직접 고치면 다음 배포 때 덮어써지므로 반드시 레포에서 수정합니다.
 4. **자동 갱신 (EC2 cron):**
 
@@ -229,7 +229,7 @@ cat .deploy.env                                        # 현재 배포 이미지
 
 | 작업 | 방법 |
 | --- | --- |
-| 재배포 | server Actions → **Backend CI/CD → Run workflow** (main) |
+| 재배포 | server Actions → **Backend CI/CD → Run workflow** (develop) |
 | 수동 롤백 | `.deploy.env` 의 `BACKEND_IMAGE` 를 이전 SHA 태그로 수정 → `docker compose --env-file .deploy.env up -d` |
 | 환경변수 변경 | `.env` 수정(또는 `APP_ENV` 수정 후 재배포) → `docker compose --env-file .deploy.env up -d backend` |
 | 비용 절감 | 사용하지 않는 기간에 EC2 중지, RDS 일시 중지 (RDS는 7일 후 자동 재시작) |
@@ -244,7 +244,7 @@ cat .deploy.env                                        # 현재 배포 이미지
 | `run-tests` | `true` | |
 | `dockerfile` | `Dockerfile` | |
 | `platform` | `linux/amd64` | Graviton(`t4g` 등) 인스턴스는 `linux/arm64` |
-| `infra-ref` | `main` | `deploy/` 를 가져올 infra ref |
+| `infra-ref` | `develop` | `deploy/` 를 가져올 infra ref |
 | `deploy-dir` | `app` | EC2 배포 폴더 (홈 기준) |
 | `health-path` | `/` | 5xx·연결 실패가 아니면 정상. actuator 도입 시 `/actuator/health` |
 

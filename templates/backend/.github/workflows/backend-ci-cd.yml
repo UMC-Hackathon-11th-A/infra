@@ -6,14 +6,14 @@ on:
   pull_request:
     branches: [develop, main]
   push:
-    branches: [main]
+    branches: [develop]
   workflow_dispatch:
 
 jobs:
   ci-cd:
-    uses: UMC-Hackathon-11th-A/infra/.github/workflows/backend-deploy.yml@main
+    uses: UMC-Hackathon-11th-A/infra/.github/workflows/backend-deploy.yml@develop
     with:
-      # main push / 수동 실행일 때만 이미지 푸시 + EC2 배포, PR 은 테스트·빌드만
+      # develop push / 수동 실행일 때만 이미지 푸시 + EC2 배포, PR 은 테스트·빌드만
       deploy: ${{ github.event_name != 'pull_request' }}
       image-name: dopamine-server
       java-version: "21"

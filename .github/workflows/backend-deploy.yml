@@ -1,5 +1,5 @@
 # 백엔드(Spring Boot/Gradle) 재사용 CI/CD 워크플로.
-# server 레포의 호출 워크플로가 `uses: UMC-Hackathon-11th-A/infra/.github/workflows/backend-deploy.yml@main` 로 호출한다.
+# server 레포의 호출 워크플로가 `uses: UMC-Hackathon-11th-A/infra/.github/workflows/backend-deploy.yml@develop` 로 호출한다.
 #
 #   deploy: false  -> 테스트 + 이미지 빌드만 (PR 검증용)
 #   deploy: true   -> 테스트 + 이미지 빌드/푸시 + EC2 배포
@@ -35,7 +35,7 @@ on:
       infra-ref:
         description: 배포 파일(deploy/)을 가져올 infra 레포 ref
         type: string
-        default: main
+        default: develop
       deploy-dir:
         description: EC2 배포 폴더 (상대경로면 홈 기준)
         type: string
