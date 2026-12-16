@@ -90,9 +90,28 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
-      - name: Gradle build
+      # Maven Central 이 가끔 429(Too Many Requests)로 거부하므로 의존성만 먼저 재시도하며 받는다.
+      # 테스트 실패는 재시도하지 않도록 빌드와 분리한다.
+      - name: Resolve dependencies (with retry)
         run: |
           chmod +x ./gradlew
+          max=4
+          for ((i = 1; i <= max; i++)); do
+            if ./gradlew dependencies --no-daemon -q > /dev/null; then
+              echo "의존성 다운로드 완료 (${i}/${max})"
+              exit 0
+            fi
+            if ((i < max)); then
+              wait=$((i * 30))
+              echo "::warning::의존성 다운로드 실패 (${i}/${max}). ${wait}초 후 재시도합니다."
+              sleep "$wait"
+            fi
+          done
+          echo "::error::의존성 다운로드에 ${max}번 실패했습니다."
+          exit 1
+
+      - name: Gradle build
+        run: |
           ./gradlew build ${{ !inputs.run-tests && '-x test' || '' }} --no-daemon
 
       - name: Upload test report
