@@ -254,6 +254,7 @@ cat .deploy.env                                        # 현재 배포 이미지
 
 | 증상 | 확인할 것 |
 | --- | --- |
+| `Resolve dependencies` 실패 (`Received status code 429`) | Maven Central 일시 거부. 워크플로가 30·60·90초 간격으로 최대 4번 재시도하며, 그래도 실패하면 잠시 후 **Re-run jobs** |
 | `Run deploy.sh on EC2` 단계 SSH 실패 | `EC2_HOST`(탄력적 IP), `EC2_USER`, `EC2_SSH_KEY`(pem 전체), 보안그룹 22 허용 |
 | `.env 가 없습니다` | 5.4 진행 (`~/app/.env` 또는 `APP_ENV`) |
 | 헬스체크 실패 후 롤백 | Actions 로그의 backend 로그, `docker compose ... logs backend` (DB 접속 정보, 메모리) |
