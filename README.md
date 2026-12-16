@@ -57,7 +57,7 @@ server PR (develop/main 대상)
   └─ 테스트 + Docker 이미지 빌드 (푸시·배포 없음)
 
 server develop push (작업 브랜치 → develop 병합) / 수동 실행(workflow_dispatch)
-  ├─ build  : Gradle 테스트·빌드 → bootJar → Docker 이미지 → Docker Hub 푸시 (<sha>, latest)
+  ├─ build  : Gradle 테스트·빌드 → bootJar → Docker 이미지 → GHCR 푸시 (<sha>, latest)
   └─ deploy : infra develop 의 deploy/ 를 EC2 ~/app 으로 복사 (SCP)
               → deploy.sh 실행 (SSH)
                  ├─ docker compose pull / up -d
@@ -89,7 +89,7 @@ EC2의 `~/app` 에는 배포 때마다 `deploy/` 내용이 복사되며, 다음 
 | 파일 | 설명 |
 | --- | --- |
 | `.env` | 앱 환경변수 (직접 작성 또는 `APP_ENV` 시크릿) |
-| `.deploy.env` | 현재 배포된 이미지 (`BACKEND_IMAGE=<user>/dopamine-server:<sha>`) |
+| `.deploy.env` | 현재 배포된 이미지 (`BACKEND_IMAGE=ghcr.io/<org>/dopamine-server:<sha>`) |
 | `.deploy.env.prev` | 직전 배포 이미지 (롤백용) |
 | `certbot/` | 발급된 인증서와 ACME 웹루트 |
 
@@ -147,19 +147,21 @@ SPRING_DATASOURCE_PASSWORD=<비밀번호>
 JAVA_OPTS=-Xms256m -Xmx768m
 ```
 
-### 5.5. Docker Hub
+### 5.5. 이미지 레지스트리 (GHCR)
 
-1. 이미지 레포 `dopamine-server` 생성 (private 권장)
-2. **Account Settings → Personal access tokens** 에서 **Read & Write** 토큰 발급
+이미지는 GitHub Container Registry(`ghcr.io/umc-hackathon-11th-a/dopamine-server`)에 올립니다. 별도 계정이나 토큰 없이 워크플로의 `GITHUB_TOKEN` 으로 푸시·풀합니다.
+
+- server 호출 워크플로에 `permissions: { contents: read, packages: write }` 가 있어야 합니다 (템플릿에 포함).
+- 첫 배포 때 패키지가 자동으로 만들어지고, 이미지 라벨(`org.opencontainers.image.source`)로 server 레포에 연결되어 레포 권한을 따릅니다.
+- EC2 는 배포 잡의 단기 토큰으로 로그인해 pull 한 뒤 바로 로그아웃합니다. EC2 에 레지스트리 자격 증명이 남지 않습니다.
+- 조직 설정에서 패키지 생성이 막혀 있으면 Organization **Settings → Packages** 에서 허용해야 합니다.
 
 ### 5.6. server 레포 GitHub Secrets
 
-server 레포 **Settings → Secrets and variables → Actions** (또는 Organization Secrets)
+server 레포 **Settings → Secrets and variables → Actions** (또는 Organization Secrets). 레지스트리용 시크릿은 필요 없습니다.
 
 | 이름 | 값 |
 | --- | --- |
-| `DOCKERHUB_USERNAME` | Docker Hub 사용자명 |
-| `DOCKERHUB_TOKEN` | 5.5에서 발급한 토큰 |
 | `EC2_HOST` | 탄력적 IP |
 | `EC2_USER` | `ubuntu` |
 | `EC2_SSH_KEY` | `dopamin.pem` 파일 전체 내용 (`-----BEGIN ... KEY-----` 포함) |
@@ -239,7 +241,7 @@ cat .deploy.env                                        # 현재 배포 이미지
 | 입력 | 기본값 | 설명 |
 | --- | --- | --- |
 | `deploy` | `true` | `false` 면 테스트·빌드만 |
-| `image-name` | `dopamine-server` | `<DOCKERHUB_USERNAME>/<image-name>` |
+| `image-name` | `dopamine-server` | `ghcr.io/<org 소문자>/<image-name>` |
 | `java-version` | `21` | |
 | `run-tests` | `true` | |
 | `dockerfile` | `Dockerfile` | |
@@ -257,4 +259,5 @@ cat .deploy.env                                        # 현재 배포 이미지
 | 헬스체크 실패 후 롤백 | Actions 로그의 backend 로그, `docker compose ... logs backend` (DB 접속 정보, 메모리) |
 | backend 가 RDS에 접속 못함 | EC2와 RDS가 같은 보안그룹(`default`)인지, `SPRING_DATASOURCE_URL` 엔드포인트·스키마명 |
 | 502 Bad Gateway | backend 기동 중이거나 종료됨: `docker compose ... ps`, `logs backend` |
-| 이미지 pull 실패 | Docker Hub 레포 이름(`dopamine-server`), 토큰 권한(Read & Write) |
+| 이미지 push 실패 (`denied`, `permission_denied`) | server 호출 워크플로의 `permissions: packages: write`, 조직의 패키지 생성 허용 여부, 패키지 **Manage Actions access** 에 server 레포가 Write 로 있는지 |
+| 이미지 pull 실패 | 패키지 **Manage Actions access** 에 server 레포 Read 권한, 이미지 경로가 소문자인지 |

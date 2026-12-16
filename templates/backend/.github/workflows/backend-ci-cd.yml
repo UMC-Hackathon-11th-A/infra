@@ -9,6 +9,11 @@ on:
     branches: [develop]
   workflow_dispatch:
 
+# 재사용 워크플로가 GITHUB_TOKEN 으로 GHCR 에 이미지를 푸시·풀하는 데 필요하다.
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   ci-cd:
     uses: UMC-Hackathon-11th-A/infra/.github/workflows/backend-deploy.yml@develop

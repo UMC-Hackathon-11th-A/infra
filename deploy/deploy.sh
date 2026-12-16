@@ -2,10 +2,10 @@
 # EC2 에서 실행: 새 이미지를 받아 교체하고, 헬스체크 실패 시 직전 이미지로 롤백한다.
 #
 # 필요한 환경변수
-#   BACKEND_IMAGE        배포할 이미지 (예: user/dopamine-server:<sha>)
+#   BACKEND_IMAGE        배포할 이미지 (예: ghcr.io/<org>/dopamine-server:<sha>)
 #   HEALTH_PATH          헬스체크 경로 (기본 /)
-#   REGISTRY_USERNAME    (선택) private 이미지 pull 용
-#   REGISTRY_TOKEN       (선택)
+#   REGISTRY_USERNAME    (선택) private 이미지 pull 용. 레지스트리는 BACKEND_IMAGE 의 호스트
+#   REGISTRY_TOKEN       (선택) 단기 토큰이므로 pull 후 바로 로그아웃한다
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -25,8 +25,21 @@ fi
 # certbot 볼륨 폴더를 배포 사용자 소유로 미리 만든다 (없으면 Docker 가 root 소유로 생성).
 mkdir -p certbot/www certbot/conf
 
+# 이미지 경로의 첫 부분이 호스트(점·콜론 포함)면 그 레지스트리, 아니면 Docker Hub.
+REGISTRY=""
+first="${BACKEND_IMAGE%%/*}"
+if [[ "$BACKEND_IMAGE" == */* && "$first" == *[.:]* ]]; then
+    REGISTRY="$first"
+fi
+
+registry_logout() {
+    docker logout ${REGISTRY:+"$REGISTRY"} >/dev/null 2>&1 || true
+}
+
 if [[ -n "${REGISTRY_USERNAME:-}" && -n "${REGISTRY_TOKEN:-}" ]]; then
-    echo "$REGISTRY_TOKEN" | docker login -u "$REGISTRY_USERNAME" --password-stdin >/dev/null
+    echo "$REGISTRY_TOKEN" | docker login ${REGISTRY:+"$REGISTRY"} -u "$REGISTRY_USERNAME" --password-stdin >/dev/null
+    # 단기 토큰을 EC2 에 남기지 않는다 (pull 실패로 중단돼도 로그아웃).
+    trap registry_logout EXIT
 fi
 
 # 롤백용으로 현재 배포 정보를 보관한다.
@@ -37,6 +50,9 @@ echo "BACKEND_IMAGE=${BACKEND_IMAGE}" > .deploy.env
 
 echo "==> pull ${BACKEND_IMAGE}"
 "${COMPOSE[@]}" pull backend proxy
+
+# pull 이 끝나면 바로 로그아웃한다. 롤백은 로컬에 남은 이전 이미지를 쓰므로 로그인이 필요 없다.
+registry_logout
 
 echo "==> up"
 "${COMPOSE[@]}" up -d --remove-orphans
