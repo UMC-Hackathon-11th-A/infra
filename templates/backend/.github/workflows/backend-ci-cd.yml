@@ -1,0 +1,20 @@
+# server 레포의 .github/workflows/backend-ci-cd.yml 로 둔다.
+# 실제 로직은 infra 레포의 재사용 워크플로에 있다.
+name: Backend CI/CD
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+jobs:
+  ci-cd:
+    uses: UMC-Hackathon-11th-A/infra/.github/workflows/backend-deploy.yml@develop
+    with:
+      # develop push / 수동 실행일 때만 이미지 푸시 + EC2 배포, PR 은 테스트·빌드만
+      deploy: ${{ github.event_name != 'pull_request' }}
+      image-name: dopamine-server
+      java-version: "21"
+    secrets: inherit
