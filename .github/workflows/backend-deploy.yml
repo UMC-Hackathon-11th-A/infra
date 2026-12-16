@@ -202,8 +202,24 @@ jobs:
           cp -r infra/deploy/. bundle/
           rm -f bundle/.env.example
           if [ -n "$APP_ENV" ]; then
-            printf '%s\n' "$APP_ENV" > bundle/.env
-            echo "APP_ENV 시크릿으로 .env 를 갱신합니다."
+            # 붙여넣기 실수(앞의 !·공백·BOM·CRLF, `export `)를 보정하고 KEY=value 형식이 아닌 줄은 버린다.
+            # 잘못된 줄이 하나라도 있으면 docker compose 가 .env 를 읽지 못해 배포가 실패한다.
+            printf '%s\n' "$APP_ENV" | awk '
+              { sub(/\r$/, "") }
+              NR == 1 { sub(/^\357\273\277/, "") }
+              { sub(/^[ \t]+/, "") }
+              /^$/ || /^#/ { print; next }
+              { sub(/^export[ \t]+/, ""); sub(/^[^A-Za-z_]+/, "") }
+              /^[A-Za-z_][A-Za-z0-9_.-]*=/ { print; next }
+              { printf "::warning::APP_ENV %d번째 줄이 KEY=value 형식이 아니라 제외했습니다.\n", NR > "/dev/stderr" }
+            ' > bundle/.env.tmp
+            if grep -qE '^[A-Za-z_][A-Za-z0-9_.-]*=' bundle/.env.tmp; then
+              mv bundle/.env.tmp bundle/.env
+              echo "APP_ENV 시크릿으로 .env 를 갱신합니다."
+            else
+              rm -f bundle/.env.tmp
+              echo "::warning::APP_ENV 에 유효한 KEY=value 줄이 없어 EC2 의 기존 .env 를 그대로 사용합니다."
+            fi
           fi
           chmod +x bundle/*.sh
           ls -la bundle
