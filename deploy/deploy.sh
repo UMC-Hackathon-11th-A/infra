@@ -22,6 +22,9 @@ if [[ ! -f .env ]]; then
     exit 1
 fi
 
+# certbot 볼륨 폴더를 배포 사용자 소유로 미리 만든다 (없으면 Docker 가 root 소유로 생성).
+mkdir -p certbot/www certbot/conf
+
 if [[ -n "${REGISTRY_USERNAME:-}" && -n "${REGISTRY_TOKEN:-}" ]]; then
     echo "$REGISTRY_TOKEN" | docker login -u "$REGISTRY_USERNAME" --password-stdin >/dev/null
 fi

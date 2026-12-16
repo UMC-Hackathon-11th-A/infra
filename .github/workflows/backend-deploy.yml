@@ -166,7 +166,7 @@ jobs:
             printf '%s\n' "$APP_ENV" > bundle/.env
             echo "APP_ENV 시크릿으로 .env 를 갱신합니다."
           fi
-          chmod +x bundle/deploy.sh
+          chmod +x bundle/*.sh
           ls -la bundle
 
       - name: Copy files to EC2

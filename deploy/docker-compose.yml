@@ -10,8 +10,12 @@ services:
     restart: unless-stopped
     ports:
       - "80:80"
+      - "443:443"
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # certbot 웹루트 인증(HTTP-01)과 발급된 인증서
+      - ./certbot/www:/var/www/certbot:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
     depends_on:
       - backend
     networks:
@@ -35,6 +39,14 @@ services:
     networks:
       - dopamin-court
     logging: *default-logging
+
+  # 인증서 발급/갱신 때만 실행한다: docker compose --profile certbot run --rm certbot ...
+  certbot:
+    image: certbot/certbot:latest
+    profiles: ["certbot"]
+    volumes:
+      - ./certbot/www:/var/www/certbot
+      - ./certbot/conf:/etc/letsencrypt
 
 networks:
   dopamin-court:
