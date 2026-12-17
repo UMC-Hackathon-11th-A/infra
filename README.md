@@ -124,12 +124,16 @@ exit   # docker 그룹 적용을 위해 재접속
 
 ### 5.3. DB 스키마 생성
 
-RDS에는 아직 스키마가 없습니다. EC2에서 MySQL 클라이언트 컨테이너로 접속해 만듭니다.
+DB 이름은 `dopamine` 으로 고정합니다. 서버 코드의 기본값(`project_db`)과 다르므로 `SPRING_DATASOURCE_URL` 에 반드시 적습니다.
+
+따로 만들 필요는 없습니다. URL 에 `createDatabaseIfNotExist=true` 가 있어 앱이 첫 기동 때 마스터 계정(`dopamin`)으로 DB 를 만들고, 테이블은 JPA(`ddl-auto: update`)가 만듭니다. 이렇게 만든 DB 는 RDS 기본값인 `utf8mb4` / `utf8mb4_0900_ai_ci` 를 씁니다.
+
+collation 을 `utf8mb4_unicode_ci` 로 정확히 맞추려면 첫 배포 전에 직접 만듭니다 (EC2 또는 접속이 허용된 PC에서).
 
 ```bash
 docker run --rm -it mysql:8.4 \
   mysql -h <RDS_ENDPOINT> -u dopamin -p \
-  -e "CREATE DATABASE dopamine CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+  -e "CREATE DATABASE IF NOT EXISTS dopamine CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 ```
 
 ### 5.4. 앱 환경변수 (`.env`)
@@ -138,12 +142,16 @@ docker run --rm -it mysql:8.4 \
 
 - **EC2에 직접 작성:** `~/app/.env` 를 `deploy/.env.example` 형식으로 작성
 - **GitHub Secret 사용:** `.env` 전체 내용을 server 레포 Secret `APP_ENV` 에 저장 → 배포 때마다 EC2 `.env` 를 덮어씀
+- 값에 `!`, `$` 같은 특수문자가 있으면 작은따옴표로 감쌉니다 (`$` 는 docker compose 가 변수로 해석).
+- `JWT_SECRET` 은 `openssl rand -base64 48` 등으로 만든 32바이트 이상 임의 문자열입니다.
+- Secret 은 부분 수정이 안 되고 전체가 교체됩니다. gh CLI 를 쓰면 값이 화면에 나오지 않게 파일로 넣을 수 있습니다: `gh secret set APP_ENV -R UMC-Hackathon-11th-A/server < app.env`
 
 ```dotenv
 SPRING_PROFILES_ACTIVE=prod
-SPRING_DATASOURCE_URL=jdbc:mysql://<RDS_ENDPOINT>:3306/dopamine?serverTimezone=Asia/Seoul&characterEncoding=UTF-8
+SPRING_DATASOURCE_URL=jdbc:mysql://<RDS_ENDPOINT>:3306/dopamine?createDatabaseIfNotExist=true&serverTimezone=Asia/Seoul&characterEncoding=UTF-8
 SPRING_DATASOURCE_USERNAME=dopamin
-SPRING_DATASOURCE_PASSWORD=<비밀번호>
+SPRING_DATASOURCE_PASSWORD='<비밀번호>'
+JWT_SECRET='<32바이트 이상 임의 문자열>'
 JAVA_OPTS=-Xms256m -Xmx768m
 ```
 
