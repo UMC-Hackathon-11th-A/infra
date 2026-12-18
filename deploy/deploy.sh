@@ -72,8 +72,51 @@ check_health() {
     return 1
 }
 
+# 배포에 성공했을 때만 호출: 같은 저장소(BACKEND_IMAGE 의 태그를 뺀 부분)의 backend 이미지 중
+# 지금 배포한 이미지와 컨테이너가 쓰는 이미지를 빼고 모두 지운다. nginx 등 다른 저장소는 건드리지 않는다.
+# 다음 배포가 실패하면 그때 실행 중인 이 이미지로 롤백하므로, 구버전은 남길 필요가 없다.
+prune_old_backend_images() {
+    local repo="$BACKEND_IMAGE" last="${BACKEND_IMAGE##*/}"
+    repo="${repo%@*}"
+    if [[ "$last" == *:* ]]; then
+        repo="${repo%:*}"
+    fi
+
+    local keep=() id
+    id=$(docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE" 2>/dev/null || true)
+    [[ -n "$id" ]] && keep+=("$id")
+    local cid
+    while read -r cid; do
+        [[ -z "$cid" ]] && continue
+        id=$(docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true)
+        [[ -n "$id" ]] && keep+=("$id")
+    done < <(docker ps -aq 2>/dev/null || true)
+
+    local removed=() ref short tag
+    while read -r id ref tag; do
+        [[ -z "$id" ]] && continue
+        if printf '%s\n' "${keep[@]}" | grep -q "${id#sha256:}"; then
+            continue
+        fi
+        # 태그가 없으면(<none>) ID 로, 있으면 태그로 지운다 (같은 ID 의 다른 태그가 남아 있을 수 있음).
+        if [[ "$tag" == "<none>" ]]; then short="$id"; else short="${ref}:${tag}"; fi
+        if docker image rm "$short" >/dev/null 2>&1; then
+            removed+=("$short")
+        else
+            echo "    (삭제 건너뜀: ${short})"
+        fi
+    done < <(docker image ls "$repo" --no-trunc --format '{{.ID}} {{.Repository}} {{.Tag}}' 2>/dev/null || true)
+
+    echo "==> 구버전 backend 이미지 ${#removed[@]}개 삭제"
+    if ((${#removed[@]})); then
+        printf '    - %s\n' "${removed[@]}"
+    fi
+    # 태그 없는 dangling 이미지(다른 저장소 포함)는 기존처럼 정리한다.
+    docker image prune -f >/dev/null 2>&1 || true
+}
+
 if check_health; then
-    docker image prune -f >/dev/null
+    prune_old_backend_images || echo "::warning::구버전 이미지 정리에 실패했습니다 (배포는 성공)."
     echo "==> deployed ${BACKEND_IMAGE}"
     exit 0
 fi
