@@ -12,7 +12,8 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # deploy.sh 가 인증서 유무에 따라 NGINX_CONF(default.conf 또는 https.conf)를 .deploy.env 에 기록한다.
+      - ./nginx/${NGINX_CONF:-default.conf}:/etc/nginx/conf.d/default.conf:ro
       # certbot 웹루트 인증(HTTP-01)과 발급된 인증서
       - ./certbot/www:/var/www/certbot:ro
       - ./certbot/conf:/etc/letsencrypt:ro

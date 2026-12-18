@@ -77,7 +77,7 @@ server develop push (작업 브랜치 → develop 병합) / 수동 실행(workfl
 | `.github/workflows/infra-lint.yml` | infra PR 검증: actionlint, shellcheck, `docker compose config` |
 | `deploy/docker-compose.yml` | EC2에서 실행: `proxy` + `backend` (+ 인증서 발급용 `certbot`), `dopamin-court` 네트워크 |
 | `deploy/nginx/default.conf` | proxy 설정 (HTTP): 80 → backend:8080, `/proxy-health`, ACME 인증 경로 |
-| `deploy/nginx/https.conf.example` | 도메인 연결 후 사용할 HTTPS 설정 예시 |
+| `deploy/nginx/https.conf` | proxy 설정 (HTTPS): `api.umc-dopamine-a.p-e.kr`, 80 → 443 리다이렉트. 인증서가 있으면 `deploy.sh` 가 자동 선택 |
 | `deploy/deploy.sh` | EC2에서 실행: 이미지 교체, 헬스체크, 실패 시 롤백 |
 | `deploy/certbot-renew.sh` | EC2 cron용 인증서 갱신 스크립트 |
 | `deploy/.env.example` | 앱 환경변수 예시 (RDS 접속정보, JVM 옵션) |
@@ -89,7 +89,7 @@ EC2의 `~/app` 에는 배포 때마다 `deploy/` 내용이 복사되며, 다음 
 | 파일 | 설명 |
 | --- | --- |
 | `.env` | 앱 환경변수 (직접 작성 또는 `APP_ENV` 시크릿) |
-| `.deploy.env` | 현재 배포된 이미지 (`BACKEND_IMAGE=ghcr.io/<org>/dopamine-server:<sha>`) |
+| `.deploy.env` | 현재 배포된 이미지와 nginx 설정 (`BACKEND_IMAGE=…`, `NGINX_CONF=default.conf 또는 https.conf`) |
 | `.deploy.env.prev` | 직전 배포 이미지 (롤백용) |
 | `certbot/` | 발급된 인증서와 ACME 웹루트 |
 
@@ -200,32 +200,58 @@ server 레포 **Settings → Secrets and variables → Actions** (또는 Organiz
 
 ## 6. HTTPS 적용 (도메인 + certbot)
 
-도메인이 준비되면 진행합니다. 보안그룹은 이미 80, 443이 열려 있습니다.
+API 도메인은 `api.umc-dopamine-a.p-e.kr` 입니다 (내도메인.한국, A 레코드 → 탄력적 IP). 보안그룹은 이미 80, 443이 열려 있습니다.
 
-1. **DNS:** 도메인의 A 레코드(예: `api.example.com`)를 탄력적 IP로 설정하고 전파를 확인합니다.
+**동작 방식:** `deploy.sh` 가 EC2의 `certbot/conf/renewal/<도메인>.conf` 를 찾으면 nginx 를 `https.conf` 로, 없으면 `default.conf`(HTTP 전용)로 띄웁니다. 그래서 인증서 발급 전후 모두 배포가 깨지지 않고, 발급 후 다음 배포부터 HTTPS 가 켜집니다.
+
+- `https.conf`: 80 은 ACME 인증·`/proxy-health` 만 남기고 나머지는 `https://<도메인>` 으로 301, 443 은 backend 로 프록시
+- 헬스체크: HTTPS 일 때 EC2 안에서 `https://<도메인>` 으로 접속해 인증서까지 함께 확인합니다.
+- 도메인을 바꾸면 `https.conf` 의 도메인과 `deploy.sh` 의 `API_DOMAIN` 기본값을 함께 바꿉니다.
+
+1. **DNS 확인**
 
    ```bash
-   nslookup api.example.com
+   nslookup api.umc-dopamine-a.p-e.kr   # 탄력적 IP 가 나와야 함
    ```
 
-2. **인증서 발급 (EC2):** 현재 HTTP 설정(`default.conf`)이 `/.well-known/acme-challenge/` 를 제공하므로 웹루트 방식으로 발급합니다.
+2. **인증서 발급 (EC2, 최초 1번):** HTTP 설정이 `/.well-known/acme-challenge/` 를 제공하므로 웹루트 방식으로 발급합니다. 먼저 staging 으로 시험한 뒤 실제 발급합니다.
 
    ```bash
    cd ~/app
+   # 시험 (발급 한도에 포함되지 않음)
+   docker compose --env-file .deploy.env --profile certbot run --rm certbot certonly --staging --dry-run \
+     --webroot -w /var/www/certbot -d api.umc-dopamine-a.p-e.kr --register-unsafely-without-email --agree-tos
+   # 실제 발급
    docker compose --env-file .deploy.env --profile certbot run --rm certbot certonly \
-     --webroot -w /var/www/certbot -d api.example.com \
-     --email <팀 이메일> --agree-tos --no-eff-email
+     --webroot -w /var/www/certbot -d api.umc-dopamine-a.p-e.kr --register-unsafely-without-email --agree-tos
    ```
 
-3. **HTTPS 설정 반영:** infra 레포에서 `deploy/nginx/default.conf` 를 `https.conf.example` 내용으로 교체하고 `api.example.com` 을 실제 도메인으로 바꿔 PR → `develop` 병합 후 재배포합니다.
-   - EC2에서 `default.conf` 를 직접 고치면 다음 배포 때 덮어써지므로 반드시 레포에서 수정합니다.
-4. **자동 갱신 (EC2 cron):**
+   - 내도메인.한국의 공용 도메인(`p-e.kr`, `kro.kr` 등)은 Public Suffix List 에 없어 Let's Encrypt 의 도메인당 주 50개 발급 한도를 다른 사용자와 함께 씁니다 (`kro.kr` 은 실제로 한도에 걸려 `p-e.kr` 로 옮김). `too many certificates` 로 거부되면 며칠 뒤 다시 하거나, 다른 ACME CA(예: ZeroSSL, `--server https://acme.zerossl.com/v2/DV90` + EAB 키)로 발급합니다.
+   - 이메일 없이 등록하면 만료 경고 메일을 받지 못하므로 아래 자동 갱신을 꼭 등록합니다.
+
+3. **반영:** server Actions 에서 **Backend CI/CD → Run workflow**(develop) 로 재배포합니다. 로그에 `==> nginx 설정: https.conf` 가 나오면 적용된 것입니다.
 
    ```bash
-   crontab -e
-   # 매일 03:00 갱신 확인 (만료 30일 이내일 때만 실제 갱신)
-   0 3 * * * bash $HOME/app/certbot-renew.sh >> $HOME/app/certbot-renew.log 2>&1
+   curl -I https://api.umc-dopamine-a.p-e.kr/api/health
    ```
+
+4. **자동 갱신 (EC2 cron, 최초 1번):** 만료 30일 이내일 때만 실제 갱신하고 nginx 를 다시 읽습니다.
+
+   ```bash
+   (crontab -l 2>/dev/null; echo '0 3 * * * bash $HOME/app/certbot-renew.sh >> $HOME/app/certbot-renew.log 2>&1') | crontab -
+   ```
+
+### 6.1. 프론트(다른 도메인)에서 호출할 때 backend 환경변수
+
+프론트(Vercel)와 API 도메인이 달라 CORS 와 쿠키 설정이 필요합니다. backend 가 읽는 값으로, `APP_ENV` 시크릿에 줄을 추가해 넣습니다 (5.4 처럼 전체를 다시 등록, 값은 프론트 도메인이 정해진 뒤 결정).
+
+```dotenv
+CORS_ALLOWED_ORIGINS=https://<프론트 도메인>          # 여러 개면 쉼표로 구분
+REFRESH_COOKIE_SAME_SITE=None                        # 다른 사이트에서 쿠키를 보내려면 None
+REFRESH_COOKIE_SECURE=true                           # SameSite=None 이면 반드시 true (HTTPS 전용)
+```
+
+- 프론트와 API 가 서로 다른 사이트(예: `*.vercel.app` 과 `*.p-e.kr`)면 Safari 등 서드파티 쿠키를 막는 브라우저에서 리프레시 쿠키가 전달되지 않을 수 있습니다. 같은 사이트로 맞추려면 프론트도 같은 도메인 아래(예: `umc-dopamine-a.p-e.kr`)로 연결합니다.
 
 ## 7. 운영
 

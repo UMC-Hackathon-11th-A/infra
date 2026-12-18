@@ -14,6 +14,8 @@ cd "$(dirname "$0")"
 HEALTH_PATH="${HEALTH_PATH:-/}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-30}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-3}"
+# HTTPS 도메인. 이 도메인의 인증서가 발급돼 있으면 nginx 를 https.conf 로 띄운다.
+API_DOMAIN="${API_DOMAIN:-api.umc-dopamine-a.p-e.kr}"
 
 COMPOSE=(docker compose --env-file .deploy.env)
 
@@ -46,7 +48,17 @@ fi
 if [[ -f .deploy.env ]]; then
     cp .deploy.env .deploy.env.prev
 fi
-echo "BACKEND_IMAGE=${BACKEND_IMAGE}" > .deploy.env
+# 인증서가 있으면 HTTPS 설정을 쓴다. live/ 는 root 전용(700)이라 읽을 수 있는 renewal/ 설정 파일로 판단한다.
+if [[ -f "certbot/conf/renewal/${API_DOMAIN}.conf" ]]; then
+    NGINX_CONF=https.conf
+else
+    NGINX_CONF=default.conf
+fi
+echo "==> nginx 설정: ${NGINX_CONF}"
+{
+    echo "BACKEND_IMAGE=${BACKEND_IMAGE}"
+    echo "NGINX_CONF=${NGINX_CONF}"
+} > .deploy.env
 
 echo "==> pull ${BACKEND_IMAGE}"
 "${COMPOSE[@]}" pull backend proxy
@@ -58,10 +70,17 @@ echo "==> up"
 "${COMPOSE[@]}" up -d --remove-orphans
 
 # actuator 가 없어도 동작하도록, 5xx/연결 실패가 아니면 정상으로 본다.
+# HTTPS 일 때 80 은 리다이렉트(301)만 하므로, 443 에 도메인으로 접속해 인증서까지 함께 확인한다.
+if [[ "$NGINX_CONF" == https.conf ]]; then
+    HEALTH_CURL=(curl -s --resolve "${API_DOMAIN}:443:127.0.0.1" "https://${API_DOMAIN}${HEALTH_PATH}")
+else
+    HEALTH_CURL=(curl -s "http://localhost${HEALTH_PATH}")
+fi
+
 check_health() {
     local code
     for ((i = 1; i <= HEALTH_RETRIES; i++)); do
-        code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost${HEALTH_PATH}" || true)
+        code=$("${HEALTH_CURL[@]}" -o /dev/null -w '%{http_code}' || true)
         if [[ "$code" =~ ^[1-4][0-9][0-9]$ ]]; then
             echo "==> healthy (HTTP ${code}, ${i}/${HEALTH_RETRIES})"
             return 0
